@@ -45,7 +45,7 @@
     <string name="import_fail">Falha ao importar: %1$s</string>
 
     <!-- Tela do controle -->
-    <string name="edit_hint">Arraste blocos • ✥ move este painel • 👁 visibilidade • A± tamanho • 💾 perfil</string>
+    <string name="edit_hint">Arraste botões • ✥ move este painel • 👁 visibilidade • A± tamanho • 💾 perfil</string>
     <string name="profiles_hint">Perfis…</string>
     <string name="profile_loaded">Perfil \'%1$s\'</string>
     <string name="profile_saved">Perfil \'%1$s\' salvo</string>

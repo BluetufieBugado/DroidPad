@@ -46,7 +46,7 @@
     <string name="import_fail">Import failed: %1$s</string>
 
     <!-- Controller screen -->
-    <string name="edit_hint">Drag blocks • ✥ moves this panel • 👁 visibility • A± size • 💾 profile</string>
+    <string name="edit_hint">Drag buttons • ✥ moves this panel • 👁 visibility • A± size • 💾 profile</string>
     <string name="profiles_hint">Profiles…</string>
     <string name="profile_loaded">Profile \'%1$s\'</string>
     <string name="profile_saved">Profile \'%1$s\' saved</string>

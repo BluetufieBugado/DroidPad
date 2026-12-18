@@ -45,7 +45,7 @@
     <string name="import_fail">Error al importar: %1$s</string>
 
     <!-- Pantalla del mando -->
-    <string name="edit_hint">Arrastra bloques • ✥ mueve este panel • 👁 visibilidad • A± tamaño • 💾 perfil</string>
+    <string name="edit_hint">Arrastra botones • ✥ mueve este panel • 👁 visibilidad • A± tamaño • 💾 perfil</string>
     <string name="profiles_hint">Perfiles…</string>
     <string name="profile_loaded">Perfil \'%1$s\'</string>
     <string name="profile_saved">Perfil \'%1$s\' guardado</string>

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Root em FrameLayout: cada bloco é posicionável (x/y) e redimensionável no modo edição.
+<!-- Root em FrameLayout. Os LinearLayout "block*" abaixo só definem o layout PADRÃO (onde cada
+     botão nasce). Na inicialização, ControllerActivity solta cada botão direto na raiz: a partir
+     daí todo elemento é posicionável (x/y) e redimensionável sozinho no modo edição.
      Padrão compacto p/ caber em paisagem (~360dp de altura) sem sobreposição. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/rootController"
@@ -24,9 +26,9 @@
     <LinearLayout android:id="@+id/blockLB" android:orientation="horizontal"
         android:layout_gravity="left|top" android:layout_margin="8dp"
         android:layout_width="wrap_content" android:layout_height="wrap_content">
-        <Button android:id="@+id/btnLB" android:text="LB" android:textSize="12sp"
-            android:layout_width="wrap_content" android:layout_height="wrap_content"/>
         <Button android:id="@+id/btnLT" android:text="LT" android:textSize="12sp"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+        <Button android:id="@+id/btnLB" android:text="LB" android:textSize="12sp"
             android:layout_width="wrap_content" android:layout_height="wrap_content"/>
     </LinearLayout>
 
@@ -42,17 +44,8 @@
     <LinearLayout android:id="@+id/blockDpad" android:orientation="vertical" android:gravity="center"
         android:layout_gravity="left|bottom" android:layout_margin="8dp"
         android:layout_width="wrap_content" android:layout_height="wrap_content">
-        <Button android:id="@+id/btnUp" android:text="▲" android:textSize="12sp"
-            android:layout_width="40dp" android:layout_height="40dp" android:layout_gravity="center"/>
-        <LinearLayout android:orientation="horizontal"
-            android:layout_width="wrap_content" android:layout_height="wrap_content">
-            <Button android:id="@+id/btnLeft" android:text="◀" android:textSize="12sp"
-                android:layout_width="40dp" android:layout_height="40dp"/>
-            <Button android:id="@+id/btnRight" android:text="▶" android:textSize="12sp"
-                android:layout_width="40dp" android:layout_height="40dp"/>
-        </LinearLayout>
-        <Button android:id="@+id/btnDown" android:text="▼" android:textSize="12sp"
-            android:layout_width="40dp" android:layout_height="40dp" android:layout_gravity="center"/>
+        <com.phonepad.app.DPadView android:id="@+id/dpad"
+            android:layout_width="120dp" android:layout_height="120dp"/>
     </LinearLayout>
 
     <LinearLayout android:id="@+id/blockSys" android:orientation="horizontal" android:gravity="center"
@@ -96,10 +89,10 @@
             android:layout_width="wrap_content" android:layout_height="wrap_content"/>
     </LinearLayout>
 
-    <!-- Bloco de macros (M1..M4): começa escondido, aparece ao configurar o 1º macro.
-         Na edição fica visível p/ poder posicionar. -->
+    <!-- Macros (M1..M4): "invisible" só p/ participar do layout inicial; depois cada botão
+         aparece sozinho quando o macro tem conteúdo (na edição todos aparecem). -->
     <LinearLayout android:id="@+id/blockMacro" android:orientation="horizontal" android:gravity="center"
-        android:visibility="gone"
+        android:visibility="invisible"
         android:layout_gravity="center"
         android:layout_width="wrap_content" android:layout_height="wrap_content">
         <Button android:id="@+id/btnM1" android:text="M1" android:textSize="12sp"

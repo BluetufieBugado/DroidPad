@@ -2,14 +2,16 @@ package com.phonepad.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -20,25 +22,44 @@ import androidx.appcompat.app.AppCompatActivity
 /** Tela do controle: horizontal, cheia, 2 analógicos + botões, com modo edição e perfis por jogo. */
 class ControllerActivity : AppCompatActivity() {
 
-    private val blockIds = listOf(
-        R.id.blockLB, R.id.blockStickL, R.id.blockDpad, R.id.blockSys,
-        R.id.blockRB, R.id.blockFace, R.id.blockStickR, R.id.blockMacro
+    /** Cada elemento da tela é independente: posição e tamanho próprios (chave = nome do id). */
+    private val elementIds = listOf(
+        R.id.btnLT, R.id.btnLB, R.id.btnRB, R.id.btnRT,
+        R.id.btnBack, R.id.btnStart, R.id.btnDisconnect,
+        R.id.joyLeft, R.id.btnL3, R.id.joyRight, R.id.btnR3,
+        R.id.btnX, R.id.btnY, R.id.btnA, R.id.btnB,
+        R.id.dpad,
+        R.id.btnM1, R.id.btnM2, R.id.btnM3, R.id.btnM4
     )
-    private val blockKeys = listOf(
-        "blockLB", "blockStickL", "blockDpad", "blockSys",
-        "blockRB", "blockFace", "blockStickR", "blockMacro"
+    /** Grupos do XML: só montam o layout padrão. Na inicialização cada filho é solto na raiz. */
+    private val groupIds = mapOf(
+        "blockLB" to R.id.blockLB, "blockRB" to R.id.blockRB, "blockSys" to R.id.blockSys,
+        "blockStickL" to R.id.blockStickL, "blockStickR" to R.id.blockStickR,
+        "blockFace" to R.id.blockFace, "blockDpad" to R.id.blockDpad, "blockMacro" to R.id.blockMacro
     )
+    /** Só os Buttons (o D-pad agora é um DPadView próprio). */
     private val gameplayBtnIds = listOf(
         R.id.btnA, R.id.btnB, R.id.btnX, R.id.btnY,
         R.id.btnLB, R.id.btnRB, R.id.btnBack, R.id.btnStart,
         R.id.btnL3, R.id.btnR3,
-        R.id.btnUp, R.id.btnDown, R.id.btnLeft, R.id.btnRight,
         R.id.btnLT, R.id.btnRT, R.id.btnDisconnect,
         R.id.btnM1, R.id.btnM2, R.id.btnM3, R.id.btnM4
     )
 
     private var editMode = false
     private var selected: View? = null
+    /** Elementos ocultados pelo usuário (👁). Única fonte da verdade da visibilidade. */
+    private val userHidden = mutableSetOf<String>()
+    /** true depois que os botões foram soltos dos grupos e as posições viraram absolutas. */
+    private var layoutReady = false
+    /** Moldura (px) de cada grupo do layout padrão: serve p/ migrar perfis antigos. */
+    private val groupFrames = mutableMapOf<String, RectF>()
+    /** Elemento -> grupo de origem (ex: "btnA" -> "blockFace"). */
+    private val groupOf = mutableMapOf<String, String>()
+    /** Bits do protocolo segurados agora pelo D-pad (10..13). */
+    private var dpadBits = 0
+    /** Ponto de partida do arrasto de cada elemento (permite arrastar 2 ao mesmo tempo, 1 por dedo). */
+    private val dragOffsets = HashMap<View, FloatArray>()
     private lateinit var root: FrameLayout
     private lateinit var profileAdapter: ArrayAdapter<String>
     private val defaults = mutableMapOf<String, ControllerProfileStore.Block>()
@@ -108,29 +129,45 @@ class ControllerActivity : AppCompatActivity() {
     private val macroBtnIds = listOf(R.id.btnM1, R.id.btnM2, R.id.btnM3, R.id.btnM4)
     private var macros: Map<String, MacroDef> = emptyMap()
 
-    /** Elementos que podem ser ocultados (tudo menos Desconectar). */
-    private fun toggleableViews(): List<View> {
-        val ids = gameplayBtnIds.filter { it != R.id.btnDisconnect } +
-                listOf(R.id.joyLeft, R.id.joyRight)
-        return ids.map { findViewById<View>(it) }
-    }
+    private fun elementViews(): List<View> = elementIds.map { findViewById<View>(it) }
+
+    /** Elementos que o usuário pode ocultar (tudo menos Desconectar). */
+    private fun toggleableViews(): List<View> =
+        elementIds.filter { it != R.id.btnDisconnect }.map { findViewById<View>(it) }
 
     private fun keyOf(v: View): String? = try {
         if (v.id == View.NO_ID) null else resources.getResourceEntryName(v.id)
     } catch (_: Exception) { null }
 
-    private fun hiddenKeys(): Set<String> = toggleableViews()
-        .filter { it.visibility != View.VISIBLE }
-        // Joystick fixo escondido por causa do modo área não é "oculto pelo usuário".
-        .filterNot { (it.id == R.id.joyLeft && floatL) || (it.id == R.id.joyRight && floatR) }
-        .mapNotNull { keyOf(it) }.toSet()
+    private fun hiddenKeys(): Set<String> = userHidden.toSet()
+
+    private val macroViewKeys = listOf("btnM1", "btnM2", "btnM3", "btnM4")
+
+    /** Regra única de visibilidade: ocultado pelo usuário, analógico em modo área, macro vazio. */
+    private fun shouldShow(key: String): Boolean {
+        if (key == "btnDisconnect") return true
+        if (key == "joyLeft" && floatL) return false
+        if (key == "joyRight" && floatR) return false
+        if (key in userHidden) return false
+        val mi = macroViewKeys.indexOf(key)
+        if (mi >= 0) {
+            val m = macros[macroKeys[mi]] ?: MacroDef()
+            return editMode || !m.isEmpty()
+        }
+        return true
+    }
+
+    private fun refreshVisibility() {
+        for (v in elementViews()) {
+            val key = keyOf(v) ?: continue
+            v.visibility = if (shouldShow(key)) View.VISIBLE else View.GONE
+        }
+        if (layoutReady) updateTopExclude()
+    }
 
     private fun showAll() {
-        toggleableViews().forEach { it.visibility = View.VISIBLE }
-        // O fixo de um lado em modo área não volta: ele não existe nesse modo.
-        if (floatL) findViewById<View>(R.id.joyLeft).visibility = View.GONE
-        if (floatR) findViewById<View>(R.id.joyRight).visibility = View.GONE
-        applyMacrosToUi()
+        userHidden.clear()
+        refreshVisibility()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -143,6 +180,7 @@ class ControllerActivity : AppCompatActivity() {
         setContentView(R.layout.activity_controller)
 
         root = findViewById(R.id.rootController)
+        root.alpha = 0f // some até initLayout() terminar; evita um frame com posições erradas
         applySkin(Skins.byId(
             getSharedPreferences("phonepad_ui", MODE_PRIVATE).getString("skin", "xbox") ?: "xbox"
         ))
@@ -153,6 +191,8 @@ class ControllerActivity : AppCompatActivity() {
         joyR.onMove = { x, y -> fingerR = x to y; syncStickR() }
         joyL.onPress = { buzz() }
         joyR.onPress = { buzz() }
+        bindTouch(joyL) { false }
+        bindTouch(joyR) { false }
 
         val areaL = findViewById<FloatingStickArea>(R.id.floatLeft)
         val areaR = findViewById<FloatingStickArea>(R.id.floatRight)
@@ -162,17 +202,9 @@ class ControllerActivity : AppCompatActivity() {
         areaR.onMove = { x, y -> fingerR = x to y; syncStickR() }
         areaL.onPress = { buzz() }
         areaR.onPress = { buzz() }
-        // O topo (gatilhos LB/LT/RB/RT + barra de sistema) não vira joystick.
-        root.post { updateTopExclude() }
-        val uiPrefs = getSharedPreferences("phonepad_ui", MODE_PRIVATE)
-        applyStickMode(
-            uiPrefs.getBoolean("floatL", false),
-            uiPrefs.getBoolean("floatR", false)
-        )
-
         fun holdBtn(id: Int, bit: Int) {
             val b = findViewById<Button>(id)
-            b.setOnTouchListener { _, e ->
+            bindTouch(b) { e ->
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> { pressBits(1 shl bit); b.isPressed = true; buzz(); true }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { releaseBits(1 shl bit); b.isPressed = false; true }
@@ -184,12 +216,26 @@ class ControllerActivity : AppCompatActivity() {
         holdBtn(R.id.btnLB, 4); holdBtn(R.id.btnRB, 5)
         holdBtn(R.id.btnBack, 6); holdBtn(R.id.btnStart, 7)
         holdBtn(R.id.btnL3, 8); holdBtn(R.id.btnR3, 9)
-        holdBtn(R.id.btnUp, 10); holdBtn(R.id.btnDown, 11)
-        holdBtn(R.id.btnLeft, 12); holdBtn(R.id.btnRight, 13)
+
+        // D-pad em cruz: o dedo desliza entre as direções (incl. diagonais) sem soltar.
+        val dpad = findViewById<DPadView>(R.id.dpad)
+        bindTouch(dpad) { false }
+        dpad.onDirection = { mask ->
+            var bits = 0
+            if (mask and DPadView.UP != 0) bits = bits or (1 shl 10)
+            if (mask and DPadView.DOWN != 0) bits = bits or (1 shl 11)
+            if (mask and DPadView.LEFT != 0) bits = bits or (1 shl 12)
+            if (mask and DPadView.RIGHT != 0) bits = bits or (1 shl 13)
+            val toRelease = dpadBits and bits.inv()
+            val toPress = bits and dpadBits.inv()
+            if (toRelease != 0) releaseBits(toRelease)
+            if (toPress != 0) { pressBits(toPress); buzz() }
+            dpadBits = bits
+        }
 
         fun trigger(id: Int, press: () -> Unit, release: () -> Unit) {
             val b = findViewById<Button>(id)
-            b.setOnTouchListener { _, e ->
+            bindTouch(b) { e ->
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> { press(); b.isPressed = true; buzz(); true }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { release(); b.isPressed = false; true }
@@ -202,13 +248,15 @@ class ControllerActivity : AppCompatActivity() {
 
         for (i in macroBtnIds.indices) wireMacroButton(macroBtnIds[i], macroKeys[i])
 
-        findViewById<Button>(R.id.btnDisconnect).setOnClickListener {
+        val btnDisc = findViewById<Button>(R.id.btnDisconnect)
+        bindTouch(btnDisc) { false }
+        btnDisc.setOnClickListener {
+            if (editMode) return@setOnClickListener
             Session.stop()
             finish()
         }
 
         // ---- modo edição ----
-        for (id in blockIds) attachDrag(findViewById(id))
         findViewById<Button>(R.id.btnEdit).setOnClickListener { setEditMode(!editMode) }
         findViewById<Button>(R.id.btnDone).setOnClickListener { setEditMode(false) }
         findViewById<Button>(R.id.btnBigger).setOnClickListener { resizeSelected(0.15f) }
@@ -258,23 +306,118 @@ class ControllerActivity : AppCompatActivity() {
         }
         refreshProfiles()
 
-        // Guarda posição padrão (pós-layout) p/ o botão ⟲ restaurar
-        root.post {
-            if (defaults.isEmpty()) {
-                for (i in blockIds.indices) {
-                    val v = findViewById<View>(blockIds[i])
-                    defaults[blockKeys[i]] = ControllerProfileStore.Block(
-                        v.x / root.width, v.y / root.height, 1f)
-                }
-            }
+        // Depois do 1º layout: solta os botões, guarda o padrão e aplica o perfil salvo.
+        root.post { initLayout() }
+    }
+
+    // ---------- layout: elementos independentes ----------
+
+    /**
+     * Roda 1x, depois do 1º layout. Solta cada botão do seu grupo (posição absoluta, sem âncora),
+     * guarda o layout padrão e aplica o último perfil. Sem âncora, a posição não "escorrega"
+     * quando as barras do sistema somem e a tela muda de tamanho.
+     */
+    private fun initLayout(attempt: Int = 0) {
+        if (root.width <= 0 || root.height <= 0) {
+            if (attempt < 20) root.postDelayed({ initLayout(attempt + 1) }, 50)
+            else root.alpha = 1f
+            return
+        }
+        explodeGroups()
+        val w = root.width.toFloat()
+        val h = root.height.toFloat()
+        for (v in elementViews()) {
+            val key = keyOf(v) ?: continue
+            defaults[key] = ControllerProfileStore.Block(v.translationX / w, v.translationY / h, 1f)
+        }
+        layoutReady = true
+        root.addOnLayoutChangeListener { _, l, t, r, b, oL, oT, oR, oB ->
+            onRootResized(r - l, b - t, oR - oL, oB - oT)
         }
 
-        // Aplica último perfil usado (se houver)
+        val uiPrefs = getSharedPreferences("phonepad_ui", MODE_PRIVATE)
+        applyStickMode(uiPrefs.getBoolean("floatL", false), uiPrefs.getBoolean("floatR", false))
+        applyMacrosToUi()
         ControllerProfileStore.last(this)?.let { name ->
-            ControllerProfileStore.load(this, name)?.let { profile ->
-                root.post { applyProfile(profile) }
-            }
+            ControllerProfileStore.load(this, name)?.let { applyProfile(it) }
         }
+        updateTopExclude()
+        root.alpha = 1f
+    }
+
+    private fun collectMembers(g: ViewGroup, ids: Set<Int>, out: MutableList<View>) {
+        for (i in 0 until g.childCount) {
+            val c = g.getChildAt(i)
+            if (c.id in ids) out.add(c)
+            else if (c is ViewGroup) collectMembers(c, ids, out)
+        }
+    }
+
+    /**
+     * Tira cada botão do grupo do XML e põe direto na raiz (gravity TOP|LEFT, sem margem; LEFT e não START, p/ não espelhar em idiomas RTL), com a
+     * posição em translationX/Y. O visual padrão fica idêntico ao que o XML descreve, e a moldura
+     * de cada grupo é guardada p/ migrar perfis salvos na versão com blocos.
+     */
+    private fun explodeGroups() {
+        val ids = elementIds.toSet()
+        val rootLoc = IntArray(2)
+        root.getLocationInWindow(rootLoc)
+        for ((gKey, gId) in groupIds) {
+            val g = findViewById<ViewGroup>(gId) ?: continue
+            groupFrames[gKey] = RectF(g.x, g.y, g.x + g.width, g.y + g.height)
+            val members = mutableListOf<View>()
+            collectMembers(g, ids, members)
+            // posições absolutas ANTES de mexer em qualquer coisa
+            val abs = members.map { m ->
+                val a = IntArray(2)
+                m.getLocationInWindow(a)
+                (a[0] - rootLoc[0]).toFloat() to (a[1] - rootLoc[1]).toFloat()
+            }
+            var idx = root.indexOfChild(g)
+            for ((i, m) in members.withIndex()) {
+                val lw = m.layoutParams.width
+                val lh = m.layoutParams.height
+                (m.parent as ViewGroup).removeView(m)
+                val lp = FrameLayout.LayoutParams(lw, lh, Gravity.TOP or Gravity.LEFT)
+                root.addView(m, idx++, lp)
+                m.translationX = abs[i].first
+                m.translationY = abs[i].second
+                keyOf(m)?.let { groupOf[it] = gKey }
+            }
+            root.removeView(g)
+        }
+    }
+
+    /** A tela mudou de tamanho (ex: barras do sistema sumiram): mantém cada elemento na mesma proporção. */
+    private fun onRootResized(nw: Int, nh: Int, ow: Int, oh: Int) {
+        if (!layoutReady || ow <= 0 || oh <= 0 || nw <= 0 || nh <= 0) return
+        if (nw == ow && nh == oh) return
+        val fx = nw.toFloat() / ow
+        val fy = nh.toFloat() / oh
+        for (v in elementViews()) placeClamped(v, v.translationX * fx, v.translationY * fy)
+        updateTopExclude()
+    }
+
+    // Limites que consideram a escala (ela cresce a partir do centro do elemento).
+    private fun clampX(v: View, x: Float): Float {
+        val s = v.scaleX
+        val w = v.width.toFloat()
+        val lo = -w * (1f - s) / 2f
+        val hi = root.width - w * (1f + s) / 2f
+        return x.coerceIn(lo, maxOf(lo, hi))
+    }
+
+    private fun clampY(v: View, y: Float): Float {
+        val s = v.scaleY
+        val h = v.height.toFloat()
+        val lo = -h * (1f - s) / 2f
+        val hi = root.height - h * (1f + s) / 2f
+        return y.coerceIn(lo, maxOf(lo, hi))
+    }
+
+    private fun placeClamped(v: View, x: Float, y: Float) {
+        v.translationX = clampX(v, x)
+        v.translationY = clampY(v, y)
     }
 
     // ---------- edição ----------
@@ -288,66 +431,61 @@ class ControllerActivity : AppCompatActivity() {
             bar.visibility = View.VISIBLE
             findViewById<JoystickView>(R.id.joyLeft).inputEnabled = false
             findViewById<JoystickView>(R.id.joyRight).inputEnabled = false
+            findViewById<DPadView>(R.id.dpad).inputEnabled = false
             findViewById<FloatingStickArea>(R.id.floatLeft).apply { inputEnabled = false; invalidate() }
             findViewById<FloatingStickArea>(R.id.floatRight).apply { inputEnabled = false; invalidate() }
-            // isClickable=false é essencial: botão desabilitado MAS clicável ainda
-            // engole o toque (retorna true) e o arrasto nunca chega no bloco.
-            for (id in gameplayBtnIds) {
-                findViewById<Button>(id).apply { isEnabled = false; isClickable = false }
-            }
             // Tela cheia de verdade: nada é deslocado. O painel flutuante volta p/
-            // a última posição (ou o centro, na 1ª vez) sem cobrir os blocos à toa.
+            // a última posição (ou o centro, na 1ª vez) sem cobrir os elementos à toa.
             bar.post { placePanel(false) }
-            // Bloco de macros aparece p/ poder posicionar, mesmo vazio.
+            // Macros aparecem p/ poder posicionar, mesmo vazios.
             applyMacrosToUi()
             Toast.makeText(this, R.string.edit_hint, Toast.LENGTH_LONG).show()
         } else {
             bar.visibility = View.GONE
             findViewById<JoystickView>(R.id.joyLeft).inputEnabled = true
             findViewById<JoystickView>(R.id.joyRight).inputEnabled = true
+            findViewById<DPadView>(R.id.dpad).inputEnabled = true
             findViewById<FloatingStickArea>(R.id.floatLeft).apply { inputEnabled = true; invalidate() }
             findViewById<FloatingStickArea>(R.id.floatRight).apply { inputEnabled = true; invalidate() }
             updateTopExclude()
-            for (id in gameplayBtnIds) {
-                findViewById<Button>(id).apply { isEnabled = true; isClickable = true }
-            }
             // Restaura o modo fixo/área: o fixo de um lado flutuante continua escondido no jogo.
             applyStickMode(floatL, floatR)
-            // Bloco de macros some do jogo se todos estiverem vazios.
+            // Macros vazios somem do jogo.
             applyMacrosToUi()
             select(null)
         }
     }
 
+    /** Realce do elemento selecionado: usa o foreground p/ não apagar o fundo (skin) do botão. */
     private fun select(v: View?) {
-        selected?.setBackgroundColor(Color.TRANSPARENT)
+        selected?.foreground = null
         selected = v
-        v?.setBackgroundColor(0x6633B5E5)
+        v?.foreground = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 24f
+            setColor(0x5533B5E5)
+            setStroke(4, 0xFF33B5E5.toInt())
+        }
     }
 
+    /** No jogo roda [play]; no modo edição o toque vira arrasto do próprio elemento. */
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDrag(v: View) {
-        var offX = 0f
-        var offY = 0f
-        v.setOnTouchListener { _, e ->
-            if (!editMode) return@setOnTouchListener false
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    select(v)
-                    offX = v.x - e.rawX
-                    offY = v.y - e.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val maxX = (root.width - v.width).coerceAtLeast(0).toFloat()
-                    val maxY = (root.height - v.height).coerceAtLeast(0).toFloat()
-                    v.x = (e.rawX + offX).coerceIn(0f, maxX)
-                    v.y = (e.rawY + offY).coerceIn(0f, maxY)
-                    true
-                }
-                else -> true
+    private fun bindTouch(v: View, play: (MotionEvent) -> Boolean) {
+        v.setOnTouchListener { view, e -> if (editMode) dragTouch(view, e) else play(e) }
+    }
+
+    private fun dragTouch(v: View, e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                select(v)
+                dragOffsets[v] = floatArrayOf(v.translationX - e.rawX, v.translationY - e.rawY)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val off = dragOffsets[v] ?: return true
+                placeClamped(v, e.rawX + off[0], e.rawY + off[1])
             }
         }
+        return true
     }
 
     /** Arrasto do painel flutuante pela alça ✥. Posição salva em fração da tela. */
@@ -472,6 +610,7 @@ class ControllerActivity : AppCompatActivity() {
         "btnStart" -> "Start"
         "btnL3" -> "L3"
         "btnR3" -> "R3"
+        "dpad" -> "D-pad"
         "btnUp" -> "D-pad ↑"
         "btnDown" -> "D-pad ↓"
         "btnLeft" -> "D-pad ←"
@@ -492,11 +631,13 @@ class ControllerActivity : AppCompatActivity() {
             (it.id == R.id.joyLeft && floatL) || (it.id == R.id.joyRight && floatR)
         }
         val labels = views.map { prettyName(it) }.toTypedArray()
-        val checked = views.map { it.visibility == View.VISIBLE }.toBooleanArray()
+        val checked = views.map { keyOf(it) !in userHidden }.toBooleanArray()
         AlertDialog.Builder(this)
             .setTitle(R.string.visibility_title)
             .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                views[which].visibility = if (isChecked) View.VISIBLE else View.GONE
+                val key = keyOf(views[which]) ?: return@setMultiChoiceItems
+                if (isChecked) userHidden.remove(key) else userHidden.add(key)
+                refreshVisibility()
             }
             .setPositiveButton(R.string.close, null)
             .setNeutralButton(R.string.show_all) { _, _ -> showAll() }
@@ -528,6 +669,9 @@ class ControllerActivity : AppCompatActivity() {
         }
         findViewById<JoystickView>(R.id.joyLeft).setColors(skin.joyBase, skin.joyKnob)
         findViewById<JoystickView>(R.id.joyRight).setColors(skin.joyBase, skin.joyKnob)
+        val dpadSkin = skin.buttons["btnUp"]
+        findViewById<DPadView>(R.id.dpad).setColors(
+            dpadSkin?.bg ?: 0xFF616161.toInt(), dpadSkin?.fg ?: 0xFFFFFFFF.toInt())
         findViewById<FloatingStickArea>(R.id.floatLeft).setColors(skin.joyBase, skin.joyKnob)
         findViewById<FloatingStickArea>(R.id.floatRight).setColors(skin.joyBase, skin.joyKnob)
         // Macros têm cor própria (roxo) em qualquer skin, p/ achar fácil na tela.
@@ -559,9 +703,10 @@ class ControllerActivity : AppCompatActivity() {
 
     private fun resizeSelected(delta: Float) {
         val v = selected ?: return
-        val s = (v.scaleX + delta).coerceIn(0.5f, 2.0f)
-        v.scaleX = s
-        v.scaleY = s
+        val sc = (v.scaleX + delta).coerceIn(0.5f, 2.0f)
+        v.scaleX = sc
+        v.scaleY = sc
+        placeClamped(v, v.translationX, v.translationY)
     }
 
     private fun collectProfile(): ControllerProfileStore.Profile {
@@ -570,9 +715,9 @@ class ControllerActivity : AppCompatActivity() {
         val h = root.height.takeIf { it > 0 }
             ?: return ControllerProfileStore.Profile(emptyMap(), hiddenKeys(), currentSkin.id, floatL, floatR)
         val blocks = buildMap {
-            for (i in blockIds.indices) {
-                val v = findViewById<View>(blockIds[i])
-                put(blockKeys[i], ControllerProfileStore.Block(v.x / w, v.y / h, v.scaleX))
+            for (v in elementViews()) {
+                val key = keyOf(v) ?: continue
+                put(key, ControllerProfileStore.Block(v.translationX / w, v.translationY / h, v.scaleX))
             }
         }
         return ControllerProfileStore.Profile(blocks, hiddenKeys(), currentSkin.id, floatL, floatR, macros)
@@ -584,34 +729,88 @@ class ControllerActivity : AppCompatActivity() {
         macros = p.macros
         val w = root.width.takeIf { it > 0 } ?: return
         val h = root.height.takeIf { it > 0 } ?: return
-        for (i in blockIds.indices) {
-            val b = p.blocks[blockKeys[i]] ?: continue
-            val v = findViewById<View>(blockIds[i])
-            v.x = (b.fx * w).coerceIn(0f, (w - v.width).coerceAtLeast(0).toFloat())
-            v.y = (b.fy * h).coerceIn(0f, (h - v.height).coerceAtLeast(0).toFloat())
+        val blocks = resolveBlocks(p.blocks, w.toFloat(), h.toFloat())
+        for (v in elementViews()) {
+            val key = keyOf(v) ?: continue
+            val b = blocks[key] ?: continue
+            if (!b.fx.isFinite() || !b.fy.isFinite()) continue
             v.scaleX = b.s.coerceIn(0.5f, 2.0f)
             v.scaleY = v.scaleX
+            placeClamped(v, b.fx * w, b.fy * h)
         }
-        val byKey = toggleableViews().mapNotNull { v -> keyOf(v)?.let { it to v } }.toMap()
-        for ((key, v) in byKey) {
-            // O fixo de um lado em modo área fica sempre escondido (não é "oculto pelo usuário").
-            if ((key == "joyLeft" && floatL) || (key == "joyRight" && floatR)) {
-                v.visibility = View.GONE
-            } else {
-                v.visibility = if (key in p.hidden) View.GONE else View.VISIBLE
+        userHidden.clear()
+        userHidden.addAll(migrateHidden(p.hidden))
+        applyMacrosToUi()
+        updateTopExclude()
+    }
+
+    /**
+     * Posição de cada elemento a partir do perfil. Perfil novo: usa a chave do próprio elemento.
+     * Perfil antigo (blocos "blockFace", "blockDpad"...): cada elemento mantém o mesmo lugar dentro
+     * do bloco, e o bloco vai p/ onde o usuário tinha deixado (a escala gira em volta do centro
+     * do bloco, como antes). Elemento sem nada no perfil usa o padrão.
+     */
+    private fun resolveBlocks(
+        saved: Map<String, ControllerProfileStore.Block>, w: Float, h: Float
+    ): Map<String, ControllerProfileStore.Block> {
+        val out = mutableMapOf<String, ControllerProfileStore.Block>()
+        for (v in elementViews()) {
+            val key = keyOf(v) ?: continue
+            val direct = saved[key]
+            if (direct != null) { out[key] = direct; continue }
+            val def = defaults[key]
+            val gKey = groupOf[key]
+            val gb = if (gKey != null) saved[gKey] else null
+            val gf = if (gKey != null) groupFrames[gKey] else null
+            if (gb != null && gf != null && def != null) {
+                val dx = gb.fx * w - gf.left
+                val dy = gb.fy * h - gf.top
+                val gcx = gf.centerX()
+                val gcy = gf.centerY()
+                val ecx = def.fx * w + v.width / 2f
+                val ecy = def.fy * h + v.height / 2f
+                val ncx = gcx + dx + gb.s * (ecx - gcx)
+                val ncy = gcy + dy + gb.s * (ecy - gcy)
+                out[key] = ControllerProfileStore.Block(
+                    (ncx - v.width / 2f) / w, (ncy - v.height / 2f) / h, gb.s)
+            } else if (def != null) {
+                out[key] = def
             }
         }
-        applyMacrosToUi()
+        return out
+    }
+
+    /** Perfis antigos ocultavam as 4 setas do D-pad separadas; agora é um elemento só. */
+    private fun migrateHidden(hidden: Set<String>): Set<String> {
+        val arrows = listOf("btnUp", "btnDown", "btnLeft", "btnRight")
+        val out = hidden.toMutableSet()
+        if (arrows.all { it in out }) out.add("dpad")
+        out.removeAll(arrows.toSet())
+        return out
     }
 
     // ---------- modo fixo vs área flutuante ----------
 
-    /** Recalcula a faixa do topo que não vira joystick (gatilhos + botões de sistema). */
+    /**
+     * Recalcula a faixa do topo que não vira joystick (gatilhos + botões de sistema).
+     * Só conta o que ainda está no topo da tela: se o usuário levou o LT p/ baixo,
+     * ele não pode empurrar a faixa e comer a área do analógico.
+     */
     private fun updateTopExclude() {
-        val tops = listOf(R.id.blockLB, R.id.blockRB, R.id.blockSys).mapNotNull { id ->
-            findViewById<View>(id)?.let { if (it.visibility == View.VISIBLE) it.bottom.toFloat() else null }
+        val h = root.height.takeIf { it > 0 } ?: return
+        val ids = listOf(
+            R.id.btnLT, R.id.btnLB, R.id.btnRB, R.id.btnRT,
+            R.id.btnBack, R.id.btnStart, R.id.btnDisconnect
+        )
+        val bottoms = ids.mapNotNull { id ->
+            val v = findViewById<View>(id)
+            if (v == null || v.visibility != View.VISIBLE) return@mapNotNull null
+            val top = v.translationY + v.height * (1f - v.scaleY) / 2f
+            val bottom = v.translationY + v.height * (1f + v.scaleY) / 2f
+            if (top < h * 0.35f) bottom else null
         }
-        val exclude = (tops.maxOrNull() ?: 0f) + 8f * resources.displayMetrics.density
+        val exclude = if (bottoms.isEmpty()) 0f
+        else bottoms.maxOrNull()!! + 8f * resources.displayMetrics.density
         findViewById<FloatingStickArea>(R.id.floatLeft).topExcludePx = exclude
         findViewById<FloatingStickArea>(R.id.floatRight).topExcludePx = exclude
     }
@@ -624,11 +823,7 @@ class ControllerActivity : AppCompatActivity() {
         findViewById<FloatingStickArea>(R.id.floatRight).visibility = if (rightFloat) View.VISIBLE else View.GONE
         // O fixo some SEMPRE que o lado está em modo área (jogo e edição) —
         // só respeita o 👁 do usuário quando o lado está em modo fixo.
-        val hidden = hiddenKeys()
-        findViewById<View>(R.id.joyLeft).visibility =
-            if (leftFloat || "joyLeft" in hidden) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.joyRight).visibility =
-            if (rightFloat || "joyRight" in hidden) View.GONE else View.VISIBLE
+        refreshVisibility()
         findViewById<FloatingStickArea>(R.id.floatLeft).invalidate()
         findViewById<FloatingStickArea>(R.id.floatRight).invalidate()
         getSharedPreferences("phonepad_ui", MODE_PRIVATE).edit()
@@ -679,7 +874,7 @@ class ControllerActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun wireMacroButton(id: Int, key: String) {
         val b = findViewById<Button>(id)
-        b.setOnTouchListener { _, e ->
+        bindTouch(b) { e ->
             val m = macros[key] ?: MacroDef()
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -716,17 +911,14 @@ class ControllerActivity : AppCompatActivity() {
         if (stickRDrivers.remove(key) != null) syncStickR()
     }
 
-    /** Atualiza textos dos botões e mostra/esconde o bloco (vazio some do jogo). */
+    /** Atualiza o texto de cada botão de macro; os vazios somem do jogo (aparecem na edição). */
     private fun applyMacrosToUi() {
         for (i in macroKeys.indices) {
             val m = macros[macroKeys[i]] ?: MacroDef()
             findViewById<Button>(macroBtnIds[i]).text =
                 if (m.name.isBlank()) "M${i + 1}" else m.name
         }
-        val any = macroKeys.any { !(macros[it] ?: MacroDef()).isEmpty() }
-        val anyVisible = macroBtnIds.any { findViewById<View>(it).visibility == View.VISIBLE }
-        findViewById<View>(R.id.blockMacro).visibility =
-            if ((editMode || any) && anyVisible) View.VISIBLE else View.GONE
+        if (layoutReady) refreshVisibility()
     }
 
     /** Lista M1..M4 com o resumo do combo (nomes da skin atual). Toque edita. */
